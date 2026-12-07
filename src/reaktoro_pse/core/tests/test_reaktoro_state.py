@@ -371,3 +371,51 @@ def test_state_with_pickle_copy(build_rkt_state_with_species):
         pytest.approx(float(new_rkt_state.state.props().speciesAmount("Calcite")), 1e-5)
         == 0.002787909076292376
     )
+
+
+def anion_exchange_database():
+    """phreeqc.dat extended with a second (anion) exchanger, Y"""
+    contents = rkt.PhreeqcDatabase.contents("phreeqc.dat")
+    contents = contents.replace(
+        "EXCHANGE_MASTER_SPECIES", "EXCHANGE_MASTER_SPECIES\n\tY Y+", 1
+    )
+    species = (
+        "EXCHANGE_SPECIES\n"
+        "\tY+ = Y+\n\tlog_k 0\n"
+        "\tY+ + OH- = YOH\n\tlog_k 0\n"
+        "\tY+ + Cl- = YCl\n\tlog_k 1.3\n"
+    )
+    contents = contents.replace("\nEXCHANGE_SPECIES", f"\n{species}", 1)
+    return rkt.PhreeqcDatabase.fromContents(contents)
+
+
+@pytest.mark.parametrize(
+    "species, phase_names",
+    [
+        (["NaX", "CaX2"], ["IonExchangePhase"]),
+        (
+            ["NaX", "YOH", "CaX2", "YCl"],
+            ["IonExchangePhase_X", "IonExchangePhase_Y"],
+        ),
+    ],
+)
+def test_ion_exchange_phase_per_exchanger(species, phase_names):
+    m = ConcreteModel()
+    m.temp = Var(initialize=298.15, units=pyunits.K)
+    m.pressure = Var(initialize=1e5, units=pyunits.Pa)
+    m.composition = Var(
+        ["H2O", "Na+", "Cl-"], initialize=0.01, units=pyunits.mol / pyunits.s
+    )
+    m.composition["H2O"].set_value(55.5)
+
+    state = rktState.ReaktoroState()
+    state.set_database(dbtype=anion_exchange_database())
+    state.set_input_options("aqueous_phase")
+    state.register_system_inputs(temperature=m.temp, pressure=m.pressure)
+    state.register_aqueous_inputs(composition=m.composition)
+    state.register_ion_exchange_phase(species)
+    state.set_aqueous_phase_activity_model()
+    state.set_ion_exchange_phase_activity_model()
+    state.build_state()
+    names = [phase.name() for phase in state.system.phases()]
+    assert [n for n in names if "IonExchange" in n] == phase_names

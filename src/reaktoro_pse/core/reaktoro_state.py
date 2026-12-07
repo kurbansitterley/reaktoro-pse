@@ -180,6 +180,22 @@ class PhaseManager:
         phase_list_mode,
     ):
         """Function to remove species from speciation command"""
+        if (
+            phase_function is rkt.IonExchangePhase
+            and phases_list is None
+            and isinstance(non_speciate_phase_list, list)
+        ):
+            exchangers = self.group_by_exchanger(
+                active_database, non_speciate_phase_list
+            )
+            # Reaktoro only allows one exchanger (e.g. X or Y) per exchange phase
+            if len(exchangers) > 1:
+                rkt_phase_list = []
+                for exchanger, species in exchangers.items():
+                    phase = phase_function(" ".join(species))
+                    phase.setName(f"IonExchangePhase_{exchanger}")
+                    rkt_phase_list.append(phase)
+                return rkt_phase_list
         if phase_list_mode:
             rkt_phase_list = []
             for phase in phases_list:
@@ -219,6 +235,45 @@ class PhaseManager:
             return phase_function(" ".join(non_speciate_phase_list))
         else:
             return phases_list
+
+    def group_by_exchanger(self, active_database, species_list):
+        """groups ion exchange species by their exchanger, which is the element that
+        does not exist in any aqueous species (e.g. X in NaX)
+
+        args:
+            active_database - database that contains the species
+            species_list - list of ion exchange species names, entries may contain
+            several space separated names
+
+        returns dict {exchanger element: [species]}
+        """
+        # reaktoro also lists exchange species as aqueous, so we skip those names
+        # when collecting the elements that are present in solution
+        exchange_species = {
+            specie.name(): specie
+            for specie in active_database.species()
+            if specie.aggregateState() == rkt.AggregateState.IonExchange
+        }
+        aqueous_elements = set()
+        for specie in active_database.species():
+            if (
+                specie.aggregateState() == rkt.AggregateState.Aqueous
+                and specie.name() not in exchange_species
+            ):
+                aqueous_elements.update(specie.elements().symbols())
+        exchangers = {}
+        for name in " ".join(species_list).split():
+            exchanger = None
+            if name in exchange_species:
+                elements = exchange_species[name].elements().symbols()
+                non_aqueous = [e for e in elements if e not in aqueous_elements]
+                if len(non_aqueous) == 1:
+                    exchanger = non_aqueous[0]
+            exchangers.setdefault(exchanger, []).append(name)
+        # let reaktoro report any species that it can not assign to an exchanger
+        if None in exchangers:
+            return {None: " ".join(species_list).split()}
+        return exchangers
 
     def _process_activity(
         self,
